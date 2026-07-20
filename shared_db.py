@@ -128,11 +128,26 @@ def create_session(user_id: int, db: Session = None) -> str:
     return session_id
 
 def get_user_from_session(session_id: str, db: Session) -> Optional[User]:
-    """Retrieve user from database-backed session"""
-    session = db.query(SessionStore).filter(
-        SessionStore.session_id == session_id
-    ).first()
-    
+    """Retrieve user from database-backed session.
+
+    Retries once on a transient connection error — free-tier Postgres (e.g.
+    Neon) can auto-suspend its compute when idle, and the first query after
+    that can fail immediately even though the connection recovers right
+    after. Without this, that one query crashes the entire request.
+    """
+    try:
+        session = db.query(SessionStore).filter(
+            SessionStore.session_id == session_id
+        ).first()
+    except Exception:
+        db.rollback()
+        try:
+            session = db.query(SessionStore).filter(
+                SessionStore.session_id == session_id
+            ).first()
+        except Exception:
+            return None
+
     if session:
         # Check if expired
         if datetime.utcnow() < session.expires_at:
